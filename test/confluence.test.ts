@@ -52,6 +52,9 @@ describe("confluence helpers", () => {
     expect(lossyNodes(doc("plain"))).toEqual([]);
     expect(lossyNodes(TABLE_DOC)).toEqual(["table", "tableCell", "tableRow"]);
     expect(lossyNodes({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "em" }] }] }] })).toEqual(["em mark"]);
+    const link = (href: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href } }] }] }] });
+    expect(lossyNodes(link("https://example.test"))).toEqual([]);
+    expect(lossyNodes(link("mailto:a@example.test"))).toEqual(["non-http link"]);
     const saved = { type: "doc", version: 1, content: [{ type: "paragraph", attrs: { localId: "abc" }, content: [{ type: "text", text: "x" }] }] };
     expect(sameAdf(saved, doc("x"))).toBe(true);
     expect(sameAdf(saved, doc("y"))).toBe(false);
@@ -194,6 +197,13 @@ describe("page edit", () => {
     expect(stdout).toContain("changed: body appended");
   });
 
+  it("does not append the same text twice", async () => {
+    const { calls } = mockApi([{ path: `${V2}/pages/4567`, json: page("4567", { body: adfValue({ type: "doc", version: 1, content: [...TABLE_DOC.content, { type: "paragraph", attrs: { localId: "q" }, content: [{ type: "text", text: "Done." }] }] }) }) }]);
+    const { stdout } = await run("page", "edit", "4567", "--append", "Done.");
+    expect(stdout).toContain("already at the end (no-op)");
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
   it("refuses a text replace that would drop a table unless --force", async () => {
     const { calls } = mockApi([
       { path: `${V2}/pages/4567`, json: page("4567", { body: adfValue(TABLE_DOC) }) },
@@ -209,7 +219,8 @@ describe("page edit", () => {
 
   it("is a no-op for an unchanged body and title, and changes labels through v1", async () => {
     const { calls } = mockApi([
-      { path: `${V2}/pages/4567`, json: page("4567", { labels: { results: [{ name: "old" }] } }) },
+      { path: `${V2}/pages/4567`, json: page("4567") },
+      { path: `${V2}/pages/4567/labels`, json: { results: [{ name: "old" }], _links: {} } },
       { method: "POST", path: "/wiki/rest/api/content/4567/label", json: {} },
       { method: "DELETE", path: "/wiki/rest/api/content/4567/label", status: 204 },
     ]);
@@ -227,10 +238,28 @@ describe("page edit", () => {
 
 describe("page comments, delete, space", () => {
   it("adds a footer comment as ADF", async () => {
-    const { calls } = mockApi([{ method: "POST", path: `${V2}/footer-comments`, json: { id: "77" } }]);
+    const { calls } = mockApi([
+      { path: `${V2}/pages/4567/footer-comments`, json: { results: [{ id: "70", body: adfValue(doc("Earlier note")) }] } },
+      { method: "POST", path: `${V2}/footer-comments`, json: { id: "77" } },
+    ]);
     const { stdout } = await run("page", "comment", "4567", "--body", "Looks good");
-    expect(calls[0]!.body).toMatchObject({ pageId: "4567", body: { representation: "atlas_doc_format" } });
+    expect(calls.find((c) => c.method === "POST")!.body).toMatchObject({ pageId: "4567", body: { representation: "atlas_doc_format" } });
     expect(stdout).toContain("id: 77\n");
+  });
+
+  it("does not post a comment identical to a recent one", async () => {
+    const { calls } = mockApi([{ path: `${V2}/pages/4567/footer-comments`, json: { results: [{ id: "70", body: adfValue(doc("Looks good")) }] } }]);
+    const { stdout } = await run("page", "comment", "4567", "--body", "Looks good\n");
+    expect(stdout).toContain("(no-op)");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("prints comments as a thread with one top-level key under --json", async () => {
+    mockApi([
+      { path: `${V2}/pages/4567/footer-comments`, json: { results: [{ id: "2", body: adfValue(doc("second")) }, { id: "1", body: adfValue(doc("first")) }] } },
+    ]);
+    const parsed = JSON.parse((await run("page", "comments", "4567", "--json")).stdout) as { thread: Array<{ id: number; body: string }> };
+    expect(parsed.thread.map((c) => [c.id, c.body])).toEqual([[1, "first"], [2, "second"]]);
   });
 
   it("reads comments newest last", async () => {
@@ -265,6 +294,40 @@ describe("page comments, delete, space", () => {
     expect(list.stdout).not.toContain("HR");
     const view = await run("space", "view", "ENG");
     expect(view.stdout).toContain("100,Home");
+  });
+
+  it("follows the cursor when a search needs more spaces, and says when it stopped", async () => {
+    const { calls } = mockApi([
+      {
+        path: `${V2}/spaces`,
+        reply: (call) =>
+          call.url.searchParams.get("cursor") === "c2"
+            ? { json: { results: [{ id: "3", key: "LATE", name: "Late space", type: "global" }], _links: {} } }
+            : { json: { results: [SPACE], _links: { next: "/wiki/api/v2/spaces?cursor=c2&limit=250" } } },
+      },
+    ]);
+    const { stdout } = await run("space", "list", "--search", "late");
+    expect(stdout).toContain("LATE,Late space,global");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("lists every label across cursor pages", async () => {
+    mockApi([
+      {
+        path: `${V2}/pages/4567/labels`,
+        reply: (call) =>
+          call.url.searchParams.get("cursor") ? { json: { results: [{ name: "b" }], _links: {} } } : { json: { results: [{ name: "a" }], _links: { next: "/wiki/api/v2/pages/4567/labels?cursor=n" } } },
+      },
+    ]);
+    expect((await run("page", "labels", "4567")).stdout).toContain("labels: a; b");
+  });
+
+  it("authenticates Confluence from ATLASSIAN_CONFLUENCE_API_TOKEN alone", async () => {
+    delete process.env["ATLASSIAN_API_TOKEN"];
+    process.env["ATLASSIAN_CONFLUENCE_API_TOKEN"] = "wiki-only";
+    const { calls } = mockApi([{ path: `${V2}/pages/4567/labels`, json: { results: [] } }]);
+    expect((await run("page", "labels", "4567")).exitCode).toBe(0);
+    expect(Buffer.from(calls[0]!.headers["Authorization"]!.replace("Basic ", ""), "base64").toString()).toBe("robin@example.test:wiki-only");
   });
 
   it("routes /wiki/ api paths to the Confluence gateway", async () => {

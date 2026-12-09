@@ -4,6 +4,7 @@ import {
   adfBody,
   fetchPage,
   idOut,
+  listAll,
   listV2,
   lossyNodes,
   pageId,
@@ -19,7 +20,7 @@ import {
   type Page,
 } from "../confluence.js";
 import { AxiError, axiError, usageError } from "../errors.js";
-import { arr, block, countLine, dig, fenced, helpBlock, num, obj, out, relTime, str, truncate, type Obj } from "../render.js";
+import { arr, block, countLine, dig, fenced, helpBlock, isJsonMode, num, obj, out, relTime, str, truncate, type Obj } from "../render.js";
 import { readAdf, readText } from "../text-input.js";
 
 export const PAGE_HELP = `usage: atl-axi page <subcommand> [args] [flags]
@@ -61,6 +62,8 @@ const BODY_LIMIT = 4_000;
 const COMMENT_LIMIT = 1_500;
 const CHILDREN_SHOWN = 20;
 const COMMENTS_COUNTED = 50;
+const LABELS_MAX = 1_000;
+const RECENT_COMMENTS = 20;
 
 export async function pageCommand(args: string[]): Promise<string> {
   const [sub, ...rest] = args;
@@ -284,7 +287,7 @@ async function pageEdit(args: string[]): Promise<string> {
     throw usageError("nothing to change", [usage]);
   }
 
-  const page = await fetchPage(id, { "include-labels": "true" });
+  const page = await fetchPage(id);
   const changes: string[] = [];
   let adf: Obj | undefined;
   if (replace !== undefined) {
@@ -299,7 +302,10 @@ async function pageEdit(args: string[]): Promise<string> {
     if (!sameAdf(page.adf, replace)) adf = replace;
   } else if (append !== undefined) {
     const extra = textToAdf(append).content;
-    if (extra.length > 0) adf = { ...page.adf, content: [...arr(page.adf["content"]), ...extra] };
+    const existing = arr(page.adf["content"]);
+    // The page already ending with this text means a retried append.
+    if (extra.length > 0 && !sameAdf(existing.slice(-extra.length), extra)) adf = { ...page.adf, content: [...existing, ...extra] };
+    else if (extra.length > 0) changes.push("append already at the end (skipped)");
   }
   const newTitle = title !== undefined && title !== page.title ? title : undefined;
   if (adf) changes.push(append !== undefined ? "body appended" : "body replaced");
@@ -318,7 +324,7 @@ async function pageEdit(args: string[]): Promise<string> {
     });
   }
 
-  const current = new Set(labelNames(page.raw));
+  const current = new Set(add.length > 0 || remove.length > 0 ? (await listAll(`${V2}/pages/${id}/labels`, {}, LABELS_MAX)).rows.map((l) => str(l["name"])) : []);
   const toAdd = add.filter((l) => !current.has(l));
   const toRemove = remove.filter((l) => current.has(l));
   if (toAdd.length > 0) {
@@ -328,7 +334,7 @@ async function pageEdit(args: string[]): Promise<string> {
   for (const name of toRemove) await wikiJson(`${V1}/content/${id}/label`, { method: "DELETE", query: { name } });
   if (toRemove.length > 0) changes.push(`labels -${toRemove.join(" -")}`);
 
-  if (changes.length === 0) return block({ page: { id: idOut(id), title: page.title, result: "no changes (no-op)" } });
+  if (changes.every((c) => c.endsWith("(skipped)"))) return block({ page: { id: idOut(id), title: page.title, result: `no changes${changes.length > 0 ? " - the appended text is already at the end" : ""} (no-op)` } });
   return out(
     block({ page: { id: idOut(id), title: newTitle ?? page.title, version: adf || newTitle ? page.version + 1 : page.version, changed: changes.join("; ") } }),
     helpBlock([`Run \`atl-axi page view ${id}\` to check it`]),
@@ -345,11 +351,14 @@ async function pageLabels(args: string[]): Promise<string> {
   const command = "atl-axi page labels";
   const [raw] = expectPositionals(parseArgs(args, [], command), 1, `${command} <page>`);
   const id = pageId(raw);
-  const { rows } = await listV2(`${V2}/pages/${id}/labels`, {}, 100);
+  const { rows, more } = await listAll(`${V2}/pages/${id}/labels`, {}, LABELS_MAX);
   const names = rows.map((l) => str(l["name"])).filter(Boolean);
   return out(
-    block({ page: idOut(id), labels: names.length > 0 ? names.join("; ") : "none" }),
-    helpBlock([`Run \`atl-axi page edit ${id} --add-label <name>\` or \`--remove-label <name>\``]),
+    block({ page: idOut(id), labels: names.length > 0 ? names.join("; ") : "none", ...(more ? { shown: `first ${names.length}` } : {}) }),
+    helpBlock([
+      ...(more ? [`Run \`atl-axi api ${V2}/pages/${id}/labels --query limit=250\` for the rest`] : []),
+      `Run \`atl-axi page edit ${id} --add-label <name>\` or \`--remove-label <name>\``,
+    ]),
   );
 }
 
@@ -361,14 +370,16 @@ async function pageComments(args: string[]): Promise<string> {
   const limit = intFlag(parsed, "--limit", 10, { min: 1, max: 50 });
   const { rows, more } = await listV2(`${V2}/pages/${id}/footer-comments`, { "body-format": "atlas_doc_format", sort: "-created-date" }, limit);
   if (rows.length === 0) return out(block({ page: idOut(id), comments: "0 comments" }), helpBlock([`Run \`atl-axi page comment ${id} --body <text>\` to add one`]));
-  // Newest last, like `issue comments`.
-  const shown = rows.reverse().map((c) => {
-    const text = truncate(adfToText(parseAdf(dig(c, "body", "atlas_doc_format", "value"))), COMMENT_LIMIT).text;
-    return `${block({ comment: { id: idOut(str(c["id"])), created: relTime(dig(c, "version", "createdAt")) } })}\n${fenced("text", text)}`;
-  });
+  // Newest last, like `issue comments`; `--- <id> <when>` headers are not TOON, so --json gets rows.
+  const thread = rows.reverse().map((c) => ({
+    id: idOut(str(c["id"])),
+    created: relTime(dig(c, "version", "createdAt")),
+    body: truncate(adfToText(parseAdf(dig(c, "body", "atlas_doc_format", "value"))), COMMENT_LIMIT).text,
+  }));
+  const parts = isJsonMode() ? [block({ thread })] : [...thread.map((c) => `--- ${c.id} ${c.created}\n${c.body || "(empty)"}`), "---"];
   return out(
     block({ page: idOut(id), count: countLine(rows.length, undefined, more) }),
-    ...shown,
+    ...parts,
     helpBlock(more ? [`Run \`${command} ${id} --limit 50\` for older ones`] : []),
   );
 }
@@ -381,6 +392,10 @@ async function pageComment(args: string[]): Promise<string> {
   const id = pageId(raw);
   const text = readText(parsed, "--body", usage);
   if (text === undefined || text.trim() === "") throw usageError("--body or --body-file is required", [usage]);
+  // Duplicate guard: an identical recent comment means a retried command.
+  const recent = await listV2(`${V2}/pages/${id}/footer-comments`, { "body-format": "atlas_doc_format", sort: "-created-date" }, RECENT_COMMENTS);
+  const dup = recent.rows.find((c) => adfToText(parseAdf(dig(c, "body", "atlas_doc_format", "value"))).trim() === text.trim());
+  if (dup) return block({ comment: { id: idOut(str(dup["id"])), page: idOut(id), result: "identical comment already posted (no-op)" } });
   const created = obj(await wikiJson(`${V2}/footer-comments`, { method: "POST", body: { pageId: id, body: adfBody(textToAdf(text)) } }));
   return block({ comment: { id: idOut(str(created["id"])), page: idOut(id), result: "added" } });
 }

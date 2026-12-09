@@ -122,6 +122,8 @@ async function authLogin(args: string[]): Promise<string> {
   // A pre-profile token sits under the old email; the profile name holds it from now on.
   const previous = config.profiles?.[name];
   if (previous?.email) await clearToken(previous.email);
+  // A Confluence token belongs to the profile's old account or site.
+  if (previous && (previous.email !== email || previous.site !== site)) await clearToken(tokenAccount(name, "confluence"));
   writeConfig({ ...config, active: name, profiles: { ...config.profiles, [name]: { email, site, cloudId, ...(me ? { user: { ...me, email } } : {}) } } });
 
   return out(

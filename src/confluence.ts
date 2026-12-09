@@ -59,6 +59,21 @@ export async function spaceById(id: string): Promise<Space | undefined> {
   return toSpace(await wikiJson(`${V2}/spaces/${encodeURIComponent(id)}`).catch(() => undefined));
 }
 
+/** Rows of a v2 list across cursor pages, up to `max`; `more` when the API still has some. */
+export async function listAll(path: string, query: Query, max: number): Promise<{ rows: Obj[]; more: boolean }> {
+  const rows: Obj[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = obj(await wikiJson(path, { query: { ...query, limit: Math.min(250, max - rows.length), cursor } }));
+    rows.push(...arr(page["results"]).map(obj));
+    const next = str(dig(page, "_links", "next"));
+    // `next` is relative to the site, not the gateway: only its cursor is reused.
+    cursor = next ? (new URL(next, "https://x.invalid").searchParams.get("cursor") ?? undefined) : undefined;
+    if (!cursor) return { rows, more: false };
+    if (rows.length >= max) return { rows, more: true };
+  }
+}
+
 /** One page of a v2 list plus whether the cursor says there is more. */
 export async function listV2(path: string, query: Query, limit: number): Promise<{ rows: Obj[]; more: boolean }> {
   const page = obj(await wikiJson(path, { query: { ...query, limit } }));
@@ -120,7 +135,11 @@ export function lossyNodes(adf: unknown): string[] {
     const node = obj(raw);
     const type = str(node["type"]);
     if (type && !ROUND_TRIP_NODES.has(type)) found.add(type);
-    for (const mark of arr(node["marks"]).map(obj)) if (!ROUND_TRIP_MARKS.has(str(mark["type"]))) found.add(`${str(mark["type"])} mark`);
+    for (const mark of arr(node["marks"]).map(obj)) {
+      if (!ROUND_TRIP_MARKS.has(str(mark["type"]))) found.add(`${str(mark["type"])} mark`);
+      // The text form only recreates http(s) links.
+      else if (mark["type"] === "link" && !/^https?:\/\//.test(str(dig(mark, "attrs", "href")))) found.add("non-http link");
+    }
     arr(node["content"]).forEach(walk);
   };
   walk(adf);

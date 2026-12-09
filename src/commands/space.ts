@@ -1,5 +1,5 @@
 import { expectPositionals, flag, intFlag, parseArgs } from "../args.js";
-import { idOut, listV2, spaceByKey, spaceKey, V2 } from "../confluence.js";
+import { idOut, listAll, listV2, spaceByKey, spaceKey, V2 } from "../confluence.js";
 import { usageError } from "../errors.js";
 import { block, countLine, dig, helpBlock, out, relTime, str } from "../render.js";
 
@@ -14,6 +14,8 @@ examples[2]:
   atl-axi space view ENG
 `;
 
+const SEARCHED = 1_000;
+
 export async function spaceCommand(args: string[]): Promise<string> {
   const [sub, ...rest] = args;
   if (sub === "view") return spaceView(rest);
@@ -26,16 +28,22 @@ export async function spaceCommand(args: string[]): Promise<string> {
   if (type !== undefined && type !== "global" && type !== "personal") throw usageError(`invalid --type '${type}'`, ["valid values: global, personal"]);
   const search = flag(parsed, "--search")?.toLowerCase();
 
-  // v2 has no text filter: a search reads the first 250 spaces and filters here.
-  const { rows, more } = await listV2(`${V2}/spaces`, { type, status: "current", sort: "key" }, search ? 250 : limit);
+  // v2 has no text filter: a search reads up to SEARCHED spaces and filters here.
+  const { rows, more } = search ? await listAll(`${V2}/spaces`, { type, status: "current", sort: "key" }, SEARCHED) : await listV2(`${V2}/spaces`, { type, status: "current", sort: "key" }, limit);
   const matched = rows
     .map((s) => ({ key: str(s["key"]), name: str(s["name"]), type: str(s["type"]) }))
     .filter((s) => !search || s.key.toLowerCase().includes(search) || s.name.toLowerCase().includes(search));
   const shown = matched.slice(0, limit);
-  if (shown.length === 0) return block({ spaces: search ? `0 spaces matching '${search}'` : "0 spaces visible to this token" });
+  const partial = search && more ? `among the first ${rows.length} spaces` : "";
+  if (shown.length === 0) {
+    return out(
+      block({ spaces: search ? `0 spaces matching '${search}'${partial ? ` ${partial}` : ""}` : "0 spaces visible to this token" }),
+      helpBlock(partial ? ["Run `atl-axi page search <text>` to find pages across all spaces"] : []),
+    );
+  }
   return out(
     block({ count: countLine(shown.length, more ? undefined : matched.length, more || matched.length > shown.length), spaces: shown }),
-    helpBlock(["Run `atl-axi space view <KEY>` for its top-level pages"]),
+    helpBlock([...(partial ? [`Matched ${partial}; more spaces exist`] : []), "Run `atl-axi space view <KEY>` for its top-level pages"]),
   );
 }
 

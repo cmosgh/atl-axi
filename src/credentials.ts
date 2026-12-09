@@ -28,6 +28,8 @@ async function keychainEntry(account: string): Promise<KeyringEntry> {
   }
 }
 
+export type Product = "jira" | "confluence";
+
 let profileFlag: string | undefined;
 
 /** `-p/--profile` of this invocation; it wins over the ATLASSIAN_* environment. */
@@ -62,11 +64,10 @@ export function activeProfile(): { name: string; profile: Profile } | undefined 
 }
 
 /** True when the ATLASSIAN_* environment supplies the account (it does unless -p is given). */
-export function envCredentials(): boolean {
-  return !profileFlag && Boolean(process.env["ATLASSIAN_EMAIL"] && process.env["ATLASSIAN_API_TOKEN"]);
+export function envCredentials(product: Product = "jira"): boolean {
+  const token = process.env["ATLASSIAN_API_TOKEN"] || (product === "confluence" ? process.env["ATLASSIAN_CONFLUENCE_API_TOKEN"] : undefined);
+  return !profileFlag && Boolean(process.env["ATLASSIAN_EMAIL"] && token);
 }
-
-export type Product = "jira" | "confluence";
 
 /** Keychain account of a product's token: Jira keeps the bare profile name, Confluence a suffix no profile name can contain. */
 export function tokenAccount(profile: string, product: Product): string {
@@ -78,9 +79,9 @@ export function tokenAccount(profile: string, product: Product): string {
  * A scoped token covers one app, so Confluence may have its own token; without one the Jira token is tried.
  */
 export async function resolveCredentials(product: Product = "jira"): Promise<Credentials | undefined> {
-  if (envCredentials()) {
+  if (envCredentials(product)) {
     const wiki = product === "confluence" ? process.env["ATLASSIAN_CONFLUENCE_API_TOKEN"] : undefined;
-    return { email: process.env["ATLASSIAN_EMAIL"]!, token: wiki || process.env["ATLASSIAN_API_TOKEN"]!, source: "env" };
+    return { email: process.env["ATLASSIAN_EMAIL"]!, token: (wiki || process.env["ATLASSIAN_API_TOKEN"])!, source: "env" };
   }
   const selected = activeProfile();
   if (process.env["ATL_AXI_NO_KEYCHAIN"] === "1" || !selected) return undefined;
