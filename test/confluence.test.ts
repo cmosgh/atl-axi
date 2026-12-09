@@ -131,11 +131,12 @@ describe("page search and list", () => {
   it("lists a space's pages newest first", async () => {
     const { calls } = mockApi([
       { path: `${V2}/spaces`, json: { results: [SPACE] } },
-      { path: `${V2}/spaces/${SPACE.id}/pages`, json: { results: [page("4567")], _links: { next: "/wiki/api/v2/spaces/9001/pages?cursor=x" } } },
+      { path: `${V2}/pages`, json: { results: [page("4567")], _links: { next: "/wiki/api/v2/pages?cursor=x" } } },
     ]);
     const { stdout } = await run("page", "list", "--space", "ENG", "--limit", "1");
     expect(calls[0]!.url.searchParams.get("keys")).toBe("ENG");
     expect(calls[1]!.url.searchParams.get("sort")).toBe("-modified-date");
+    expect(calls[1]!.url.searchParams.get("space-id")).toBe(SPACE.id);
     expect(stdout).toContain("count: 1+ (more available)");
   });
 
@@ -150,7 +151,7 @@ describe("page create", () => {
   it("creates a page with an ADF body under a parent", async () => {
     const { calls } = mockApi([
       { path: `${V2}/spaces`, json: { results: [SPACE] } },
-      { path: `${V2}/spaces/${SPACE.id}/pages`, json: { results: [] } },
+      { path: `${V2}/pages`, json: { results: [] } },
       { method: "POST", path: `${V2}/pages`, json: { id: "5000", title: "Release notes", version: { number: 1 } } },
     ]);
     const { stdout, exitCode } = await run("page", "create", "--space", "ENG", "--title", "Release notes", "--body", "# Changes\n\n- **faster** sync", "--parent", "4567");
@@ -164,7 +165,7 @@ describe("page create", () => {
   it("is a no-op when the same page exists and a conflict when the body differs", async () => {
     const routes = (text: string) => [
       { path: `${V2}/spaces`, json: { results: [SPACE] } },
-      { path: `${V2}/spaces/${SPACE.id}/pages`, json: { results: [{ id: "4567", title: "Deploy checklist" }] } },
+      { path: `${V2}/pages`, json: { results: [{ id: "4567", title: "Deploy checklist" }] } },
       { path: `${V2}/pages/4567`, json: page("4567", { body: adfValue(doc(text)) }) },
     ];
     let mock = mockApi(routes("Same text"));

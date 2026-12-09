@@ -181,7 +181,7 @@ async function pageList(args: string[]): Promise<string> {
   const key = spaceKey(flag(parsed, "--space") ?? missing("--space", `${command} --space <KEY>`));
   const limit = intFlag(parsed, "--limit", 25, { min: 1, max: 100 });
   const space = await spaceByKey(key);
-  const { rows, more } = await listV2(`${V2}/spaces/${space.id}/pages`, { sort: "-modified-date", title: flag(parsed, "--title"), status: "current" }, limit);
+  const { rows, more } = await listV2(`${V2}/pages`, { "space-id": space.id, sort: "-modified-date", title: flag(parsed, "--title"), status: "current" }, limit);
   if (rows.length === 0) return block({ space: key, pages: flag(parsed, "--title") ? "0 pages with that exact title" : "0 pages" });
   return out(
     block({
@@ -230,7 +230,7 @@ async function pageCreate(args: string[]): Promise<string> {
 
   const space = await spaceByKey(key);
   // Titles are unique per space: an existing page is either this create repeated or a clash.
-  const existing = (await listV2(`${V2}/spaces/${space.id}/pages`, { title, status: "current" }, 1)).rows[0];
+  const existing = (await listV2(`${V2}/pages`, { "space-id": space.id, title, status: "current" }, 1)).rows[0];
   if (existing) {
     const page = await fetchPage(str(existing["id"]));
     if (sameAdf(page.adf, adf) && (!parent || page.parentId === parent)) {
