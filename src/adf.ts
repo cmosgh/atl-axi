@@ -1,7 +1,7 @@
 import { arr, num, obj, str, type Obj } from "./render.js";
 
 // Atlassian Document Format <-> Markdown-style text. Headings, lists (nested),
-// code, quotes, rules, bold and links round-trip; other nodes are rendered lossily.
+// code, quotes, rules, bold and links round-trip; other nodes (tables, Confluence macros, panels) are rendered lossily.
 
 function inline(nodes: unknown[]): string {
   return nodes
@@ -30,6 +30,8 @@ function inline(nodes: unknown[]): string {
           return str(attrs["url"]);
         case "status":
           return `[${str(attrs["text"])}]`;
+        case "inlineExtension":
+          return `[macro: ${str(attrs["extensionKey"]) || "unknown"}]`;
         case "date": {
           const ts = Number(str(attrs["timestamp"]) || num(attrs["timestamp"]));
           return Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString().slice(0, 10) : "";
@@ -86,6 +88,10 @@ function block(raw: unknown): string {
     case "mediaGroup":
     case "media":
       return "[attachment]";
+    case "extension":
+      return `[macro: ${str(attrs["extensionKey"]) || "unknown"}]`;
+    case "bodiedExtension":
+      return [`[macro: ${str(attrs["extensionKey"]) || "unknown"}]`, blocks(content)].filter(Boolean).join("\n");
     case "expand":
     case "nestedExpand":
       return [str(attrs["title"]) ? `${str(attrs["title"])}:` : "", blocks(content)].filter(Boolean).join("\n");

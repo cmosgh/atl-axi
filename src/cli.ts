@@ -4,9 +4,11 @@ import { authCommand, AUTH_HELP } from "./commands/auth.js";
 import { fieldCommand, FIELD_HELP } from "./commands/field.js";
 import { homeCommand } from "./commands/home.js";
 import { issueCommand, ISSUE_HELP } from "./commands/issue.js";
+import { pageCommand, PAGE_HELP } from "./commands/page.js";
 import { projectCommand, PROJECT_HELP } from "./commands/project.js";
 import { searchCommand, SEARCH_HELP } from "./commands/search.js";
 import { setupCommand, SETUP_HELP } from "./commands/setup.js";
+import { spaceCommand, SPACE_HELP } from "./commands/space.js";
 import { sprintCommand, SPRINT_HELP } from "./commands/sprint.js";
 import { setProfileFlag } from "./credentials.js";
 import { AxiError, exitCodeForError, usageError } from "./errors.js";
@@ -14,11 +16,11 @@ import { renderErrorOutput, setJsonMode, toJson } from "./render.js";
 import { VERSION } from "./version.js";
 
 export const DESCRIPTION =
-  "Jira Cloud CLI for agents - view and search issues, edit fields (story points, sprint, parent, any custom field by name), transition, comment, create and link issues. Prefer it over raw API calls.";
+  "Jira and Confluence Cloud CLI for agents - view and search issues, edit fields (story points, sprint, parent, any custom field by name), transition, comment, create and link issues; read, search, create and edit Confluence pages. Prefer it over raw API calls.";
 
 export const TOP_HELP = `usage: atl-axi [command] [args] [flags]
-commands[8]:
-  (none)=your open issues, issue, search, sprint, field, project, api, auth, setup
+commands[10]:
+  (none)=your open issues, issue, search, sprint, field, project, page, space, api, auth, setup
 flags[4]:
   -p/--profile <name> (after the command; default: ATL_AXI_PROFILE or the active profile - see auth --help), --json (JSON instead of TOON, for scripts), --help, -v/-V/--version
 examples:
@@ -29,6 +31,8 @@ examples:
   atl-axi issue edit PROJ-123 --points 3 --sprint 578
   atl-axi issue transition PROJ-123 'In Progress'
   atl-axi issue link PROJ-1 blocks PROJ-2
+  atl-axi page search "deploy checklist" --space ENG
+  atl-axi page view 123456
   atl-axi issue --help
 `;
 
@@ -38,6 +42,8 @@ const COMMAND_HELP: Record<string, string> = {
   sprint: SPRINT_HELP,
   field: FIELD_HELP,
   project: PROJECT_HELP,
+  page: PAGE_HELP,
+  space: SPACE_HELP,
   api: API_HELP,
   auth: AUTH_HELP,
   setup: SETUP_HELP,
@@ -111,6 +117,8 @@ export async function main(options: MainOptions = {}): Promise<void> {
       sprint: cmd("sprint", sprintCommand),
       field: cmd("field", fieldCommand),
       project: cmd("project", projectCommand),
+      page: cmd("page", pageCommand),
+      space: cmd("space", spaceCommand),
       api: cmd("api", apiCommand),
       auth: cmd("auth", authCommand),
       setup: cmd("setup", setupCommand),
@@ -118,7 +126,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
     getCommandHelp: (command) => COMMAND_HELP[command],
     renderUnknownCommand: (command) =>
       `${renderErrorOutput(`unknown command '${command}'`, "VALIDATION_ERROR", [
-        "commands: issue, search, sprint, field, project, api, auth, setup (no command = your open issues)",
+        "commands: issue, search, sprint, field, project, page, space, api, auth, setup (no command = your open issues)",
         "Run `atl-axi --help` for examples",
       ])}\n`,
     formatError,

@@ -7,7 +7,7 @@ import { main } from "../src/cli.js";
 
 export interface Route {
   method?: string;
-  /** Path below /ex/jira/<cloud>, matched exactly unless a RegExp is given. */
+  /** Path below /ex/<jira|confluence>/<cloud>, matched exactly unless a RegExp is given. */
   path: string | RegExp;
   status?: number;
   json?: unknown;
@@ -55,7 +55,7 @@ export function mockApi(routes: Route[]): { calls: Call[] } {
   vi.stubGlobal("fetch", async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
-    const path = url.pathname.replace(`/ex/jira/${CLOUD}`, "");
+    const path = url.pathname.replace(new RegExp(`^/ex/(jira|confluence)/${CLOUD}`), "");
     const call: Call = {
       method,
       url,

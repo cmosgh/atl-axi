@@ -1,8 +1,8 @@
 # atl-axi
 
-Agent-ergonomic **Jira Cloud** CLI, built on the [AXI](https://axi.md) principles: token-efficient [TOON](https://toonformat.dev/) output, minimal schemas, definitive empty states, structured errors, idempotent mutations, and next-step hints.
+Agent-ergonomic **Jira Cloud and Confluence Cloud** CLI, built on the [AXI](https://axi.md) principles: token-efficient [TOON](https://toonformat.dev/) output, minimal schemas, definitive empty states, structured errors, idempotent mutations, and next-step hints.
 
-It talks to the Jira REST API directly - no `acli`, no MCP server - and works with **scoped API tokens**. The things agents get wrong in Jira are the plumbing: which `customfield_*` holds story points on this screen, how to move an issue into a sprint, which end of a "blocks" link is which. `atl-axi` handles that for them.
+It talks to the Jira and Confluence REST APIs directly - no `acli`, no MCP server - and works with **scoped API tokens**. The things agents get wrong in Jira are the plumbing: which `customfield_*` holds story points on this screen, how to move an issue into a sprint, which end of a "blocks" link is which. `atl-axi` handles that for them.
 
 ```
 $ atl-axi issue view PROJ-123
@@ -44,7 +44,7 @@ Prefer the global install over `npx -y atl-axi`: npx adds start-up time and, ins
 One line in `CLAUDE.md` / `AGENTS.md`:
 
 ```
-Use `atl-axi` for anything in Jira (issues, JQL, sprints, story points, transitions, comments, links).
+Use `atl-axi` for anything in Jira (issues, JQL, sprints, story points, transitions, comments, links) or Confluence (pages, spaces, CQL search).
 ```
 
 Optional: `atl-axi setup hooks` shows your open issues (and the issue named in the current git branch) at agent session start.
@@ -70,7 +70,27 @@ atl-axi auth status   # shows which scope families the token has
 - The token is read **only from stdin** - never from argv, so it cannot land in shell history or an agent transcript - validated against the API, then stored in the OS keychain (macOS Keychain, Windows Credential Manager, libsecret). `atl-axi` never prompts.
 - Use the **Atlassian account email**.
 - **Profiles** for several accounts or sites: `auth login --profile <name>` stores one token per profile (default profile: `default`) with its site, and makes it active. Pick one with `-p/--profile <name>` after any command, `ATL_AXI_PROFILE` for a single command, or `atl-axi auth use <name>`; `auth logout --profile <name>` removes one. A login from before profiles keeps working as `default`.
-- Requests always go through `api.atlassian.com/ex/jira/<cloudId>` (required for scoped tokens); the cloud id is looked up from the site.
+- Requests always go through `api.atlassian.com/ex/jira/<cloudId>` or `.../ex/confluence/<cloudId>` (required for scoped tokens); the cloud id is looked up from the site.
+
+### Confluence
+
+A scoped token covers one app, so the `page` and `space` commands need a second token, created for Confluence and stored in the same profile with `--confluence` (the Jira token stays as it is):
+
+| Scope | For |
+| --- | --- |
+| `read:page:confluence` `read:space:confluence` | `page view`, `page list`, `space` |
+| `search:confluence` | `page search` (CQL) |
+| `read:hierarchical-content:confluence` `read:comment:confluence` | child pages and comment counts in `page view`, `page comments` |
+| `write:page:confluence` | `page create`, `page edit` |
+| `write:comment:confluence` | `page comment` |
+| `write:label:confluence` `read:label:confluence` | `page edit --add-label/--remove-label` |
+| `delete:page:confluence` | `page delete` (to the trash) |
+
+```sh
+pbpaste | atl-axi auth login --confluence --site acme.atlassian.net --email you@example.com --token-stdin
+```
+
+Without a Confluence token the Jira one is tried (an unscoped token covers both). `auth status` reports `confluence ok|missing`.
 
 ### Environment variables
 
@@ -80,6 +100,7 @@ Override the stored login (CI, containers, agent shells); `-p` on the command li
 | --- | --- |
 | `ATLASSIAN_EMAIL` | Atlassian account email (with `ATLASSIAN_API_TOKEN`) |
 | `ATLASSIAN_API_TOKEN` | API token (with `ATLASSIAN_EMAIL`) |
+| `ATLASSIAN_CONFLUENCE_API_TOKEN` | Token for Confluence, when it is not `ATLASSIAN_API_TOKEN` |
 | `ATLASSIAN_SITE` | Site, e.g. `acme.atlassian.net`; the cloud id is looked up and cached |
 | `JIRA_CLOUD_ID` | Cloud id directly; skips the lookup and wins over `ATLASSIAN_SITE` |
 | `ATL_AXI_NO_KEYCHAIN` | `1` never reads or writes the OS keychain |
@@ -104,7 +125,15 @@ Override the stored login (CI, containers, agent shells); `-p` on the command li
 | `sprint issues <id>` | Issues in a sprint with a points total and status breakdown |
 | `field list` | Field ids and types. `--search`, `--custom` |
 | `project list` | Visible projects |
-| `api [METHOD] /rest/...` | Escape hatch; `DELETE` needs `--confirm` |
+| `page view <page>` | Confluence page by id or URL: space, version, parent, labels, children, comment count, body as text. `--full` |
+| `page search <text\|CQL>` | Plain words search text and titles, a query with an operator is CQL. `--space`, `--limit` |
+| `page list --space <KEY>` | Pages newest first. `--title <exact>` |
+| `page create` | `--space --title`, `--body`/`--body-file -` (Markdown-style) or `--body-adf`, `--parent`. `(no-op)` when the same page exists |
+| `page edit <page>` | `--title`, `--body` (replace), `--append`, `--add-label`/`--remove-label`, `--message`. Refuses a text replace that would drop tables, macros or other rich content unless `--force` |
+| `page comments <page>` / `page comment <page>` | Footer comments; `--body` / `--body-file -` |
+| `page labels <page>` / `page delete <page>` | Labels; delete moves to the trash and needs `--confirm` |
+| `space list` / `space view <KEY>` | Spaces (`--search`, `--type`); a space with its top-level pages |
+| `api [METHOD] /rest/...\|/wiki/...` | Escape hatch for Jira (`/rest/`) and Confluence (`/wiki/`); `DELETE` needs `--confirm` |
 
 Every command has `--help`.
 

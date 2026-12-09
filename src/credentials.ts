@@ -66,31 +66,48 @@ export function envCredentials(): boolean {
   return !profileFlag && Boolean(process.env["ATLASSIAN_EMAIL"] && process.env["ATLASSIAN_API_TOKEN"]);
 }
 
-/** -p/--profile, then the environment (CI, one-off overrides), then ATL_AXI_PROFILE or the active profile. */
-export async function resolveCredentials(): Promise<Credentials | undefined> {
-  if (envCredentials()) return { email: process.env["ATLASSIAN_EMAIL"]!, token: process.env["ATLASSIAN_API_TOKEN"]!, source: "env" };
+export type Product = "jira" | "confluence";
+
+/** Keychain account of a product's token: Jira keeps the bare profile name, Confluence a suffix no profile name can contain. */
+export function tokenAccount(profile: string, product: Product): string {
+  return product === "jira" ? profile : `${profile}:confluence`;
+}
+
+/**
+ * -p/--profile, then the environment (CI, one-off overrides), then ATL_AXI_PROFILE or the active profile.
+ * A scoped token covers one app, so Confluence may have its own token; without one the Jira token is tried.
+ */
+export async function resolveCredentials(product: Product = "jira"): Promise<Credentials | undefined> {
+  if (envCredentials()) {
+    const wiki = product === "confluence" ? process.env["ATLASSIAN_CONFLUENCE_API_TOKEN"] : undefined;
+    return { email: process.env["ATLASSIAN_EMAIL"]!, token: wiki || process.env["ATLASSIAN_API_TOKEN"]!, source: "env" };
+  }
   const selected = activeProfile();
   if (process.env["ATL_AXI_NO_KEYCHAIN"] === "1" || !selected) return undefined;
   const { name, profile } = selected;
   try {
+    const own = product === "confluence" ? (await keychainEntry(tokenAccount(name, product))).getPassword() : null;
     // A login from before profiles kept the token under the email.
-    const token = (await keychainEntry(name)).getPassword() ?? (await keychainEntry(profile.email)).getPassword();
+    const token = own ?? (await keychainEntry(name)).getPassword() ?? (await keychainEntry(profile.email)).getPassword();
     return token ? { email: profile.email, token, source: "keychain", profile: name } : undefined;
   } catch {
     return undefined;
   }
 }
 
-export async function requireCredentials(): Promise<Credentials> {
-  const credentials = await resolveCredentials();
+export async function requireCredentials(product: Product = "jira"): Promise<Credentials> {
+  const credentials = await resolveCredentials(product);
   if (!credentials) {
     throw axiError("not authenticated with Atlassian", "AUTH_REQUIRED", [
-      LOGIN_HINT,
+      product === "confluence" ? CONFLUENCE_LOGIN_HINT : LOGIN_HINT,
       "Or set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN (plus ATLASSIAN_SITE or JIRA_CLOUD_ID) in the environment",
     ]);
   }
   return credentials;
 }
+
+export const CONFLUENCE_LOGIN_HINT =
+  "Run `<token-command> | atl-axi auth login --confluence --site <site>.atlassian.net --email <atlassian-email> --token-stdin` with a token scoped for Confluence";
 
 export async function storeToken(profile: string, token: string): Promise<void> {
   (await keychainEntry(profile)).setPassword(token);

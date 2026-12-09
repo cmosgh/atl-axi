@@ -2,9 +2,10 @@ import { DESCRIPTION } from "./cli.js";
 
 // Trigger string agents match against to auto-load the skill.
 export const SKILL_DESCRIPTION =
-  "Operate Jira Cloud through the atl-axi CLI - view and search issues by JQL, read comments, set story points, sprint, parent, " +
-  "assignee, labels or any custom field by name, transition status, comment, create issues and link them (blocks / is blocked by). " +
-  "Use whenever a task touches a Jira issue key (PROJ-123), a sprint or an atlassian.net Jira site.";
+  "Operate Jira Cloud and Confluence Cloud through the atl-axi CLI - view and search issues by JQL, read comments, set story points, sprint, parent, " +
+  "assignee, labels or any custom field by name, transition status, comment, create issues and link them (blocks / is blocked by); " +
+  "read, search (CQL), create and edit Confluence pages. " +
+  "Use whenever a task touches a Jira issue key (PROJ-123), a sprint, a Confluence page or an atlassian.net site.";
 
 // Hard cap so a regeneration cannot re-inflate the stub with CLI-owned guidance.
 export const MAX_SKILL_MARKDOWN_CHARS = 2000;
@@ -21,7 +22,7 @@ user-invocable: false
 
 ${DESCRIPTION}
 
-Use atl-axi whenever a task touches Jira: issues, JQL search, sprints, story points, transitions, comments or issue links.
+Use atl-axi whenever a task touches Jira (issues, JQL search, sprints, story points, transitions, comments, issue links) or Confluence (pages, spaces, CQL search).
 
 ## Current guidance lives in the CLI
 
