@@ -1,15 +1,16 @@
 import { encode } from "@toon-format/toon";
 import { bool, flag, parseArgs } from "../args.js";
-import { jiraJson } from "../client.js";
+import { atlassianJson } from "../client.js";
 import { usageError } from "../errors.js";
 import { block, helpBlock, isJsonMode, out, type Obj } from "../render.js";
 
 export const API_HELP = `usage: atl-axi api [GET|POST|PUT|DELETE] <path> [flags]
-Escape hatch for any Jira Cloud REST endpoint (/rest/api/3/..., /rest/agile/1.0/...), sent through the configured site.
+Escape hatch for any Jira Cloud REST endpoint (/rest/api/3/..., /rest/agile/1.0/...) or Confluence one (/wiki/api/v2/..., /wiki/rest/api/...), sent through the configured site.
 flags:
   --query <key=value> (repeatable), --data <json> (request body), --full (do not truncate long strings), --raw (print the response body as compact JSON, for jq or a read-modify-write), --confirm (required for DELETE)
-examples[4]:
+examples[5]:
   atl-axi api /rest/api/3/issue/PROJ-1/worklog
+  atl-axi api /wiki/api/v2/pages/123456/attachments
   atl-axi api /rest/api/3/issue/PROJ-1 --query fields=description --raw
   atl-axi api /rest/api/3/project/PROJ/versions
   atl-axi api PUT /rest/api/3/issue/PROJ-1 --data '{"fields":{"customfield_10050":"x"}}'
@@ -70,8 +71,8 @@ export async function apiCommand(args: string[]): Promise<string> {
   }
 
   const path = positionals[0]!;
-  if (!/^\/rest\//.test(path) || path.includes("://")) {
-    throw usageError("path must start with /rest/ (e.g. /rest/api/3/issue/PROJ-1)", [`usage: ${usage}`]);
+  if (!/^\/(rest|wiki)\//.test(path) || path.includes("://")) {
+    throw usageError("path must start with /rest/ (Jira, e.g. /rest/api/3/issue/PROJ-1) or /wiki/ (Confluence, e.g. /wiki/api/v2/pages/123)", [`usage: ${usage}`]);
   }
 
   const query: Record<string, string> = {};
@@ -99,7 +100,7 @@ export async function apiCommand(args: string[]): Promise<string> {
     );
   }
 
-  const response = await jiraJson(path, { method, query, body });
+  const response = await atlassianJson(path, { method, query, body });
   // --raw is already JSON; under --json it must survive the TOON decode in toJson() unchanged.
   if (bool(parsed, "--raw")) return isJsonMode() ? encode(response) : JSON.stringify(response);
   const stats = { cut: false };

@@ -1,5 +1,5 @@
 import { readConfig, writeConfig } from "./config.js";
-import { activeProfile, authorizationHeader, LOGIN_HINT, profileFlagValue, requireCredentials, type Credentials } from "./credentials.js";
+import { activeProfile, authorizationHeader, CONFLUENCE_LOGIN_HINT, LOGIN_HINT, profileFlagValue, requireCredentials, type Credentials, type Product } from "./credentials.js";
 import { axiError, AxiError } from "./errors.js";
 import { arr, obj, str } from "./render.js";
 import { VERSION } from "./version.js";
@@ -78,7 +78,14 @@ export async function resolveCloudId(): Promise<string> {
   ]);
 }
 
-export function apiBase(cloudId: string): string {
+export type { Product };
+
+/** Confluence paths all start with /wiki/ (v2 /wiki/api/v2, v1 /wiki/rest/api). */
+export function productFor(path: string): Product {
+  return /^\/wiki\//.test(path) ? "confluence" : "jira";
+}
+
+export function apiBase(cloudId: string, product: Product = "jira"): string {
   const override = process.env["ATL_AXI_API_BASE"];
   if (override) {
     const url = new URL(override);
@@ -87,7 +94,8 @@ export function apiBase(cloudId: string): string {
     if (url.protocol !== "https:" && !local) throw axiError("ATL_AXI_API_BASE must use https", "VALIDATION_ERROR");
     return override.replace(/\/+$/, "");
   }
-  return `${GATEWAY}/ex/jira/${encodeURIComponent(cloudId)}`;
+  // Jira and Confluence share the site's cloud id; only the gateway prefix differs.
+  return `${GATEWAY}/ex/${product}/${encodeURIComponent(cloudId)}`;
 }
 
 function buildUrl(base: string, path: string, query?: Query): URL {
@@ -104,12 +112,14 @@ function buildUrl(base: string, path: string, query?: Query): URL {
   return url;
 }
 
-/** Jira returns `errorMessages[]` plus a field-keyed `errors` map. */
+/** Jira: `errorMessages[]` plus a field-keyed `errors` map. Confluence v2: `errors[{title,detail}]`; v1: `message`. */
 export function apiMessage(bodyText: string): string {
   try {
     const parsed = obj(JSON.parse(bodyText));
     const messages = arr(parsed["errorMessages"]).map(str).filter(Boolean);
-    const fields = Object.entries(obj(parsed["errors"])).map(([k, v]) => `${k} - ${str(v)}`);
+    const fields = Array.isArray(parsed["errors"])
+      ? parsed["errors"].map(obj).map((e) => [str(e["title"]), str(e["detail"])].filter(Boolean).join(" - "))
+      : Object.entries(obj(parsed["errors"])).map(([k, v]) => `${k} - ${str(v)}`);
     const single = str(parsed["message"]);
     return [...messages, ...fields, single].filter(Boolean).join("; ").slice(0, 400);
   } catch {
@@ -119,43 +129,67 @@ export function apiMessage(bodyText: string): string {
 
 /** Scoped tokens answer 401 (not 403) for a missing scope; name the likely one. */
 export function scopeHint(path: string, method: string): string {
+  if (path.includes("/wiki/")) return confluenceScope(path, method);
   if (path.includes("/rest/agile/")) return "read:board-scope:jira-software, read:sprint:jira-software";
   if (/\/rest\/api\/3\/(myself|user)/.test(path)) return "read:jira-user";
   return method === "GET" ? "read:jira-work" : "write:jira-work";
 }
 
+/** Granular Confluence scopes (the v1 endpoints also accept the classic ones named second). */
+function confluenceScope(path: string, method: string): string {
+  if (path.includes("/wiki/rest/api/search")) return "search:confluence (or read:content-details:confluence)";
+  if (path.includes("/label")) return method === "GET" ? "read:page:confluence" : "write:label:confluence + read:label:confluence (or write:confluence-content)";
+  if (path.includes("comments")) return method === "GET" ? "read:comment:confluence" : "write:comment:confluence";
+  if (path.includes("/direct-children")) return "read:hierarchical-content:confluence";
+  if (path.includes("/spaces")) return "read:space:confluence";
+  if (method === "DELETE") return "delete:page:confluence";
+  return method === "GET" ? "read:page:confluence" : "write:page:confluence";
+}
+
 function errorForStatus(status: number, bodyText: string, method: string, path: string): AxiError {
   const message = apiMessage(bodyText);
   const suffix = message ? `: ${message}` : "";
+  const name = NAMES[productFor(apiPath(path))];
   switch (status) {
     case 400:
-      return axiError(`Jira rejected the request${suffix}`, "VALIDATION_ERROR");
+      return axiError(`${name} rejected the request${suffix}`, "VALIDATION_ERROR");
     case 401:
       return axiError(`Atlassian rejected the credentials for this endpoint${suffix}`, "AUTH_REQUIRED", [
         `A scoped token is likely missing the scope ${scopeHint(path, method)} - otherwise the token is invalid or expired`,
+        ...(name === "Confluence" ? ["A scoped token covers one app: Confluence needs its own token - " + CONFLUENCE_LOGIN_HINT.replace(/^Run /, "run ")] : []),
         "Run `atl-axi auth status` to check the configured account",
       ]);
     case 403:
       return axiError(`access denied${suffix}`, "FORBIDDEN", [
-        `You may lack the Jira permission for this, or the token lacks ${scopeHint(path, method)}`,
+        `You may lack the ${name} permission for this, or the token lacks ${scopeHint(path, method)}`,
       ]);
     case 404:
       return axiError(`not found${suffix}`, "NOT_FOUND", [
-        "Check the issue key or id; issues you cannot browse also return 404",
+        name === "Jira" ? "Check the issue key or id; issues you cannot browse also return 404" : "Check the page or space; content you cannot view also returns 404",
       ]);
     case 409:
       return axiError(`conflict${suffix}`, "CONFLICT");
     case 429:
       return axiError("Atlassian API rate limit reached", "RATE_LIMITED", ["Wait a minute before retrying"]);
     default:
-      return axiError(`Jira API error ${status}${suffix}`, "API_ERROR");
+      return axiError(`${name} API error ${status}${suffix}`, "API_ERROR");
   }
 }
 
-export async function jiraJson(path: string, options: RequestOptions = {}): Promise<unknown> {
+const NAMES: Record<Product, string> = { jira: "Jira", confluence: "Confluence" };
+
+/** The API path below the gateway prefix (`/ex/<product>/<cloudId>`), for hints. */
+function apiPath(pathname: string): string {
+  return pathname.replace(/^\/ex\/[a-z]+\/[^/]+/, "");
+}
+
+/** A request to Jira (`/rest/...`) or Confluence (`/wiki/...`), picked by the path. */
+export async function atlassianJson(path: string, options: RequestOptions = {}): Promise<unknown> {
   const method = options.method ?? "GET";
-  const credentials = options.credentials ?? (await requireCredentials());
-  const base = apiBase(options.cloudId ?? (await resolveCloudId()));
+  const product = productFor(path);
+  const name = NAMES[product];
+  const credentials = options.credentials ?? (await requireCredentials(product));
+  const base = apiBase(options.cloudId ?? (await resolveCloudId()), product);
   const url = buildUrl(base, path, options.query);
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -174,7 +208,7 @@ export async function jiraJson(path: string, options: RequestOptions = {}): Prom
     });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
-    throw axiError(timedOut ? "Jira API request timed out" : "could not reach the Jira API", "NETWORK", [
+    throw axiError(timedOut ? `${name} API request timed out` : `could not reach the ${name} API`, "NETWORK", [
       "Check the network connection and retry",
     ]);
   }
@@ -184,6 +218,8 @@ export async function jiraJson(path: string, options: RequestOptions = {}): Prom
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw axiError("Jira API returned a non-JSON response", "API_ERROR");
+    throw axiError(`${name} API returned a non-JSON response`, "API_ERROR");
   }
 }
+
+export const jiraJson = atlassianJson;

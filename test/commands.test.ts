@@ -565,9 +565,10 @@ describe("home and auth", () => {
     mockApi([
       { path: "/rest/api/3/mypermissions", json: { permissions: {} } },
       { path: "/rest/agile/1.0/board", status: 401, json: { message: "Unauthorized; scope does not match" } },
+      { path: "/wiki/api/v2/spaces", status: 401, json: { message: "Unauthorized; scope does not match" } },
     ]);
     const { stdout } = await run("auth", "status");
-    expect(stdout).toContain("access: jira work ok; users ok; agile boards missing");
+    expect(stdout).toContain("access: jira work ok; users ok; agile boards missing; confluence missing");
     expect(stdout).toContain("user: Robin Reviewer");
   });
 
@@ -580,9 +581,9 @@ describe("home and auth", () => {
 });
 
 describe("api", () => {
-  it("only accepts /rest/ paths and previews DELETE", async () => {
+  it("only accepts /rest/ and /wiki/ paths and previews DELETE", async () => {
     const { calls } = mockApi([]);
-    expect((await run("api", "/wiki/x")).exitCode).toBe(2);
+    expect((await run("api", "/other/x")).exitCode).toBe(2);
     expect((await run("api", "DELETE", "/rest/api/3/issue/PROJ-1")).stdout).toContain("NOT executed - DELETE needs --confirm");
     expect(calls).toHaveLength(0);
   });
